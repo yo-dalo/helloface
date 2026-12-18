@@ -1,0 +1,9 @@
+datetime,name,event,score,frame_image,face_image
+2026-12-18 12:15:36,adarsh,goodbye,0.824,/home/yo/helloface/proof/2026-12-18/12-15-36_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-15-36_goodbye_adarsh_face.jpg
+2026-12-18 12:16:32,adarsh,goodbye,0.680,/home/yo/helloface/proof/2026-12-18/12-16-32_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-16-32_goodbye_adarsh_face.jpg
+2026-12-18 12:17:02,adarsh,welcome,0.791,/home/yo/helloface/proof/2026-12-18/12-17-02_welcome_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-17-02_welcome_adarsh_face.jpg
+2026-12-18 12:17:16,adarsh,goodbye,0.795,/home/yo/helloface/proof/2026-12-18/12-17-16_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-17-16_goodbye_adarsh_face.jpg
+2026-12-18 12:25:10,adarsh,goodbye,0.668,/home/yo/helloface/proof/2026-12-18/12-25-10_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-25-10_goodbye_adarsh_face.jpg
+2026-12-18 12:35:15,adarsh,goodbye,0.689,/home/yo/helloface/proof/2026-12-18/12-35-15_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-35-15_goodbye_adarsh_face.jpg
+2026-12-18 12:36:05,adarsh,goodbye,0.626,/home/yo/helloface/proof/2026-12-18/12-36-05_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-36-05_goodbye_adarsh_face.jpg
+2026-12-18 12:36:52,adarsh,goodbye,0.807,/home/yo/helloface/proof/2026-12-18/12-36-52_goodbye_adarsh_frame.jpg,/home/yo/helloface/proof/2026-12-18/12-36-52_goodbye_adarsh_face.jpg
