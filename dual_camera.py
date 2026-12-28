@@ -518,7 +518,7 @@ class CameraMonitor:
         }
         faces = self.engine.detect(frame)
         result["detect_ms"] = (time.perf_counter() - started) * 1000.0
-        if not faces:
+        if len(faces) == 0:
             self.update_states(None, 0.0, False, now)
             return result
         face = faces[0]

@@ -927,10 +927,10 @@ class CameraMonitor:
             return result
         roi = self.tracker.roi(frame)
         faces = self.engine.detect(frame, roi=roi, high_resolution=self.miss_streak >= 2)
-        if not faces and roi is not None:
+        if len(faces) == 0 and roi is not None:
             faces = self.engine.detect(frame, roi=None, high_resolution=True)
         result["detect_ms"] = (time.perf_counter() - started) * 1000.0
-        if not faces:
+        if len(faces) == 0:
             self.miss_streak += 1
             self.tracker.note_miss()
             self.update_states(None, 0.0, False, now)
