@@ -4,6 +4,8 @@
 Face Recognition - Raspberry Pi 3 (32-bit Raspberry Pi OS, kam RAM) version
 
 Features:
+  * Pehle human check, phir tracked face detection
+  * Face door/paas hone ke hisaab se adaptive digital zoom
   * Strict recognition (threshold + margin + multi-frame confirm + quality gate)
   * Confirm hone par image proof (frame + face crop + CSV log)
   * Har registered image ka embedding NumPy (.npy) cache mein save
@@ -131,6 +133,8 @@ if not hasattr(cv2, "FaceDetectorYN") or not hasattr(cv2, "FaceRecognizerSF"):
         "OpenCV 4.5.4 ya naya chahiye (sudo apt install python3-opencv  ya  "
         "pip3 install opencv-contrib-python-headless)."
     )
+if not hasattr(cv2, "HOGDescriptor") or not hasattr(cv2, "HOGDescriptor_getDefaultPeopleDetector"):
+    raise RuntimeError("Is OpenCV version mein HOG human detector nahi mila.")
 
 
 # ==========================================
@@ -141,11 +145,21 @@ if not hasattr(cv2, "FaceDetectorYN") or not hasattr(cv2, "FaceRecognizerSF"):
 CAP_W, CAP_H = 640, 480    # camera resolution
 CAP_FPS = 10               # har camera ka fps (do cameras mein CPU/USB bachane ke liye kam rakha; processing waise bhi isse dheemi hai)
 DETECT_WIDTH = 256         # detection is width par hogi (chhota = tez)
-MAX_FACES = 1              # ek frame mein sirf sabse bada face (recognition sabse bhaari kaam hai)
+HIGH_RES_DETECT_WIDTH = 480
+FAR_FACE_HEIGHT = 42
+MAX_FACES = 1              # ek frame mein sirf ek face process (recognition sabse bhaari kaam hai)
+HUMAN_DETECT_WIDTH = 256
+HUMAN_CHECK_EVERY = 5
+HUMAN_MAX_MISS = 2
+MIN_DETECT_FACE_SIZE = 16
+RECOGNITION_SIZE = 192
+TARGET_FACE_RATIO = 0.55
+MIN_CROP_SIDE = 64
+FACE_MAX_MISS = 3
+TRACK_MAX_DISTANCE = 0.35
 
 # --- Detection quality (pixels full-res frame ke hisaab se) ---
 DETECT_CONF = 0.90         # YuNet detection confidence
-MIN_FACE_SIZE = 80         # chhote / door ke face ignore
 MIN_SHARPNESS = 40.0       # blurry face ignore (112x112 crop par Laplacian variance)
 EDGE_MARGIN = 5            # frame ke edge par kata hua face ignore
 
@@ -304,6 +318,9 @@ detector = cv2.FaceDetectorYN.create(
 recognizer = cv2.FaceRecognizerSF.create(
     RECOGNIZER_MODEL, "", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU
 )
+
+human_detector = cv2.HOGDescriptor()
+human_detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
 
 # ==========================================
@@ -556,10 +573,10 @@ if AUDIO_ENABLED:
 # ==========================================
 
 def face_quality_ok(frame, face, width, height):
-    """Detection ke baad quality gate: size, edge, blur."""
+    """Detection quality: minimum size, edge and valid crop."""
     x, y, w, h = face[:4].astype(int)
 
-    if w < MIN_FACE_SIZE or h < MIN_FACE_SIZE:
+    if w < MIN_DETECT_FACE_SIZE or h < MIN_DETECT_FACE_SIZE:
         return False, "Too small"
 
     if x < EDGE_MARGIN or y < EDGE_MARGIN or x + w > width - EDGE_MARGIN or y + h > height - EDGE_MARGIN:
@@ -569,11 +586,123 @@ def face_quality_ok(frame, face, width, height):
     if crop.size == 0:
         return False, "Bad crop"
 
+    return True, ""
+
+
+def adaptive_face_crop(frame, face, output_size=RECOGNITION_SIZE):
+    """Face ke size ke hisaab se zoom crop aur uske transformed coordinates."""
+    height, width = frame.shape[:2]
+    x, y, face_w, face_h = [float(v) for v in face[:4]]
+    center_x = x + face_w / 2.0
+    center_y = y + face_h / 2.0
+    crop_w = max(MIN_CROP_SIDE, int(round(face_w / TARGET_FACE_RATIO)))
+    crop_h = max(MIN_CROP_SIDE, int(round(face_h / TARGET_FACE_RATIO)))
+    crop_w = max(1, min(crop_w, width))
+    crop_h = max(1, min(crop_h, height))
+    left = int(round(center_x - crop_w / 2.0))
+    top = int(round(center_y - crop_h / 2.0))
+    left = max(0, min(left, width - crop_w))
+    top = max(0, min(top, height - crop_h))
+    crop = frame[top:top + crop_h, left:left + crop_w]
+    if crop_w >= crop_h:
+        resized_w = output_size
+        resized_h = max(1, int(round(output_size * crop_h / crop_w)))
+    else:
+        resized_h = output_size
+        resized_w = max(1, int(round(output_size * crop_w / crop_h)))
+    interpolation = cv2.INTER_AREA if crop_w > resized_w or crop_h > resized_h else cv2.INTER_LINEAR
+    resized = cv2.resize(crop, (resized_w, resized_h), interpolation=interpolation)
+    scale_x = resized_w / float(crop_w)
+    scale_y = resized_h / float(crop_h)
+    zoom_face = face.copy()
+    zoom_face[0] = (face[0] - left) * scale_x
+    zoom_face[1] = (face[1] - top) * scale_y
+    zoom_face[2] = face[2] * scale_x
+    zoom_face[3] = face[3] * scale_y
+    for index in range(4, 14, 2):
+        zoom_face[index] = (face[index] - left) * scale_x
+        zoom_face[index + 1] = (face[index + 1] - top) * scale_y
+    return resized, zoom_face, min(scale_x, scale_y)
+
+
+def recognition_quality_ok(image, face):
+    """Zoom ke baad face size aur blur check."""
+    height, width = image.shape[:2]
+    x, y, w, h = [int(v) for v in face[:4]]
+    if w < 20 or h < 20:
+        return False, "Face too small after zoom"
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(width, x + w), min(height, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return False, "Face outside crop"
+    crop = image[y0:y1, x0:x1]
     gray = cv2.cvtColor(cv2.resize(crop, (112, 112), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
     if cv2.Laplacian(gray, cv2.CV_64F).var() < MIN_SHARPNESS:
-        return False, "Blurry"
-
+        return False, "Blurry face"
     return True, ""
+
+
+def detect_human(frame):
+    """Chhote frame par HOG se human presence check."""
+    height, width = frame.shape[:2]
+    scale = min(1.0, HUMAN_DETECT_WIDTH / float(width))
+    detect_width = max(1, int(round(width * scale)))
+    detect_height = max(1, int(round(height * scale)))
+    small = frame if scale == 1.0 else cv2.resize(frame, (detect_width, detect_height), interpolation=cv2.INTER_AREA)
+    if detect_width < 64 or detect_height < 128:
+        small = cv2.resize(small, (max(64, detect_width), max(128, detect_height)), interpolation=cv2.INTER_LINEAR)
+    result = human_detector.detectMultiScale(
+        small, winStride=(16, 16), padding=(16, 16), scale=1.05
+    )
+    boxes = result
+    if isinstance(result, tuple) and len(result) == 2:
+        locations = result[0]
+        if isinstance(locations, (tuple, list, np.ndarray)) and (
+            len(locations) == 0
+            or isinstance(locations[0], (tuple, list, np.ndarray))
+            or hasattr(locations[0], "x")
+        ):
+            boxes = locations
+    return len(boxes) > 0
+
+
+def update_human_state(ctx, frame):
+    if ctx.human_check_in > 0:
+        ctx.human_check_in -= 1
+        return ctx.human
+    ctx.human_check_in = HUMAN_CHECK_EVERY - 1
+    if detect_human(frame):
+        ctx.human = True
+        ctx.human_misses = 0
+    elif ctx.human:
+        ctx.human_misses += 1
+        if ctx.human_misses >= HUMAN_MAX_MISS:
+            ctx.human = False
+            ctx.human_misses = 0
+            ctx.tracked_box = None
+    else:
+        ctx.human = False
+    return ctx.human
+
+
+def select_tracked_face(faces, previous_box, frame_shape):
+    if previous_box is None:
+        return None
+    height, width = frame_shape[:2]
+    px, py, pw, ph = [float(v) for v in previous_box]
+    previous_center = (px + pw / 2.0, py + ph / 2.0)
+    best_index = None
+    best_distance = float("inf")
+    for index, face in enumerate(faces):
+        x, y, w, h = [float(v) for v in face[:4]]
+        center = (x + w / 2.0, y + h / 2.0)
+        distance = float(np.hypot(center[0] - previous_center[0], center[1] - previous_center[1]))
+        if distance < best_distance:
+            best_index = index
+            best_distance = distance
+    if best_index is not None and best_distance <= max(width, height) * TRACK_MAX_DISTANCE:
+        return faces[[best_index]]
+    return None
 
 
 def identify(feature):
@@ -653,14 +782,15 @@ def save_proof(frame, face_box, name, event, score):
 _det_state = {"size": None, "scale": 1.0, "dw": 0, "dh": 0}
 
 
-def detect_faces(frame):
-    """Chhote frame par detection. Sabse bade MAX_FACES face full-res coordinates mein deta hai."""
+def detect_faces(frame, previous_box=None, high_resolution=False):
+    """Chhote frame par detection; pehle tracked face ko priority deta hai."""
     h, w = frame.shape[:2]
     st = _det_state
+    detect_width = HIGH_RES_DETECT_WIDTH if high_resolution else DETECT_WIDTH
 
-    if st["size"] != (w, h):
-        st["size"] = (w, h)
-        st["scale"] = min(1.0, DETECT_WIDTH / float(w))
+    if st["size"] != (w, h, detect_width):
+        st["size"] = (w, h, detect_width)
+        st["scale"] = min(1.0, detect_width / float(w))
         st["dw"], st["dh"] = int(round(w * st["scale"])), int(round(h * st["scale"]))
         detector.setInputSize((st["dw"], st["dh"]))
 
@@ -676,6 +806,10 @@ def detect_faces(frame):
     faces = faces.copy()
     if st["scale"] < 1.0:
         faces[:, :14] /= st["scale"]
+    if previous_box is not None:
+        tracked = select_tracked_face(faces, previous_box, frame.shape)
+        if tracked is not None:
+            return tracked
     order = np.argsort(-(faces[:, 2] * faces[:, 3]))[:MAX_FACES]
     return faces[order]
 
@@ -829,6 +963,11 @@ class CamContext:
         self.strong = {}             # name -> lagatar "pakke" (FAST) frames
         self.first_seen = {}         # name -> face pehli baar kab dikha (timing ke liye)
         self.scores = {}             # name -> deque of recent scores
+        self.human = False
+        self.human_check_in = 0
+        self.human_misses = 0
+        self.tracked_box = None
+        self.face_misses = 0
         self.fps = 0.0
         self.t_prev = time.time()
         self.last_debug = 0.0
@@ -887,8 +1026,13 @@ def run_bench():
         if not ok:
             continue
 
+        zoom_frame, zoom_face, _ = adaptive_face_crop(frame, faces[0])
+        ok, _ = recognition_quality_ok(zoom_frame, zoom_face)
+        if not ok:
+            continue
+
         t1 = time.perf_counter()
-        identify(recognizer.feature(recognizer.alignCrop(frame, faces[0])))
+        identify(recognizer.feature(recognizer.alignCrop(zoom_frame, zoom_face)))
         feats.append((time.perf_counter() - t1) * 1000.0)
 
     if not feats:
@@ -929,12 +1073,31 @@ def process_frame(ctx, frame):
 
     t_frame = time.time()
     t0 = time.perf_counter()
-    faces = detect_faces(frame)
+    human = update_human_state(ctx, frame)
+    faces = detect_faces(frame, ctx.tracked_box) if human else []
+    need_high_res = human and (
+        (len(faces) == 0 and ctx.face_misses >= 1)
+        or (len(faces) > 0 and faces[0][3] < FAR_FACE_HEIGHT)
+    )
+    if need_high_res:
+        high_res_faces = detect_faces(frame, ctx.tracked_box, high_resolution=True)
+        if len(high_res_faces) and (not len(faces) or high_res_faces[0][3] > faces[0][3]):
+            faces = high_res_faces
+    if not human:
+        ctx.tracked_box = None
+        ctx.face_misses = 0
+    elif len(faces):
+        ctx.tracked_box = faces[0][:4].astype(np.float32).copy()
+        ctx.face_misses = 0
+    else:
+        ctx.face_misses += 1
+        if ctx.face_misses >= FACE_MAX_MISS:
+            ctx.tracked_box = None
     t_det = (time.perf_counter() - t0) * 1000.0
 
     now = time.time()
 
-    # ---- Pass 1: har face ko analyse karo (recognition full-res frame par) ----
+    # ---- Pass 1: har face ko analyse karo (recognition adaptive zoom crop par) ----
     results = []
     t_feat = 0.0
 
@@ -944,17 +1107,24 @@ def process_frame(ctx, frame):
         ok, reason = face_quality_ok(frame, face, width, height)
         if not ok:
             results.append({"box": (x, y, w, h), "name": None, "score": 0.0,
-                            "status": reason, "strong": False})
+                            "status": reason, "strong": False, "zoom": 0.0})
+            continue
+
+        zoom_frame, zoom_face, zoom = adaptive_face_crop(frame, face)
+        ok, reason = recognition_quality_ok(zoom_frame, zoom_face)
+        if not ok:
+            results.append({"box": (x, y, w, h), "name": None, "score": 0.0,
+                            "status": reason, "strong": False, "zoom": zoom})
             continue
 
         t1 = time.perf_counter()
-        feature = recognizer.feature(recognizer.alignCrop(frame, face))
+        feature = recognizer.feature(recognizer.alignCrop(zoom_frame, zoom_face))
         t_feat += (time.perf_counter() - t1) * 1000.0
 
         name, score, status, margin = identify(feature)
         strong = name is not None and score >= FAST_THRESHOLD and margin >= FAST_MARGIN
         results.append({"box": (x, y, w, h), "name": name, "score": score,
-                        "status": status, "strong": strong})
+                        "status": status, "strong": strong, "zoom": zoom})
 
     # ---- Ek frame mein ek person sirf ek face par: jiska score best ho ----
     best_for_person = {}
@@ -1027,6 +1197,9 @@ def process_frame(ctx, frame):
             cv2.putText(canvas, "RIGHT: GOODBYE", (mid_x + 10, 30), FONT, 0.6, (255, 255, 0), 2)
         else:
             cv2.putText(canvas, f"{ctx.label}: {ctx.role.upper()}", (10, 30), FONT, 0.7, (255, 255, 0), 2)
+        cv2.putText(canvas, "Human: yes" if human else "Human: no", (10, 56), FONT, 0.5, (255, 255, 255), 1)
+        if results and results[0].get("zoom", 0.0):
+            cv2.putText(canvas, f"Zoom {results[0]['zoom']:.2f}x", (10, 78), FONT, 0.5, (255, 255, 255), 1)
         cv2.putText(canvas, f"FPS {ctx.fps:.1f}", (10, height - 10), FONT, 0.5, (255, 255, 255), 1)
 
     to_save = []
@@ -1078,8 +1251,9 @@ def process_frame(ctx, frame):
 
     if args.debug and now - ctx.last_debug > 0.5:
         ctx.last_debug = now
-        summary = ", ".join(f"{r['name'] or r['status']}:{r['score']:.2f}" for r in results) or "no face"
-        print(f"[DEBUG] {ctx.label} fps={ctx.fps:.1f} | detect {t_det:.0f} ms, recognize {t_feat:.0f} ms | {summary}")
+        summary = ", ".join(f"{r['name'] or r['status']}:{r['score']:.2f}" for r in results) or ("no face" if human else "no human")
+        zoom = results[0].get("zoom", 0.0) if results else 0.0
+        print(f"[DEBUG] {ctx.label} fps={ctx.fps:.1f} | human={human} zoom={zoom:.2f}x | detect {t_det:.0f} ms, recognize {t_feat:.0f} ms | {summary}")
 
     return canvas
 
