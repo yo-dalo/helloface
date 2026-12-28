@@ -133,10 +133,6 @@ if not hasattr(cv2, "FaceDetectorYN") or not hasattr(cv2, "FaceRecognizerSF"):
         "OpenCV 4.5.4 ya naya chahiye (sudo apt install python3-opencv  ya  "
         "pip3 install opencv-contrib-python-headless)."
     )
-if not hasattr(cv2, "HOGDescriptor") or not hasattr(cv2, "HOGDescriptor_getDefaultPeopleDetector"):
-    raise RuntimeError("Is OpenCV version mein HOG human detector nahi mila.")
-
-
 # ==========================================
 # SETTINGS
 # ==========================================
@@ -319,8 +315,12 @@ recognizer = cv2.FaceRecognizerSF.create(
     RECOGNIZER_MODEL, "", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU
 )
 
-human_detector = cv2.HOGDescriptor()
-human_detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+try:
+    human_detector = cv2.HOGDescriptor()
+    human_detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+except (AttributeError, cv2.error):
+    human_detector = None
+    print("[INFO] HOG human detector unavailable; using face-based human fallback.")
 
 
 # ==========================================
@@ -643,7 +643,10 @@ def recognition_quality_ok(image, face):
 
 
 def detect_human(frame):
-    """Chhote frame par HOG se human presence check."""
+    """HOG se human check; HOG unavailable to face-based fallback."""
+    if human_detector is None:
+        return len(detect_faces(frame)) > 0
+
     height, width = frame.shape[:2]
     scale = min(1.0, HUMAN_DETECT_WIDTH / float(width))
     detect_width = max(1, int(round(width * scale)))
