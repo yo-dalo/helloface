@@ -13,11 +13,13 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
-proof/
+proof/*
+proof
+**/proof/
 face_cache/
-face_cache_v2/
-audio_cache/
-audio_cache_v2/
+face_cache_v2/*
+audio_cache/*
+audio_cache_v2/*
 develop-eggs/
 dist/
 downloads/
@@ -179,3 +181,7 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
+audio_cache/
+audio_cache_v2/
+face_cache/
+face_cache_v2/
